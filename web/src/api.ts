@@ -1,6 +1,33 @@
 import type { Naming } from './lib/cuts';
 import { sanitizePrefix } from './lib/cuts';
 import type { Analysis, Axis, Format } from './types';
+import { ApiError as TransportApiError, createHttpClient } from './http-client';
+
+// JSON 端点（/api/health、/api/analyze）统一走 sync 副本 http-client：
+// 超时/调用方信号合并、先读 text 再容错 JSON、统一错误形状都在副本里。
+// 本仓错误 envelope 只有 {"error": "..."}；非 JSON 失败沿用「请求失败（status）」。
+// 注意：/api/slice 与 /api/export 返回图片/ZIP 二进制 Blob，标准客户端按文本读体会
+// 损坏二进制，因此这两个端点仍使用下方专用的 send() + errorMessage()，这是刻意保留的运行时差异。
+const httpClient = createHttpClient({
+  resolveErrorMessage: (ctx) => {
+    if (ctx.jsonOk && ctx.json && typeof ctx.json === 'object' && 'error' in ctx.json) {
+      return String((ctx.json as { error: unknown }).error);
+    }
+    return `请求失败（${ctx.status}）`;
+  }
+});
+
+// 把传输层错误转回本仓页面一直消费的普通 Error 文案：
+// 断网（status=0/NETWORK）沿用旧 send() 的中文提示，其余使用 envelope/状态码文案。
+function toLocalError(e: unknown): Error {
+  if (e instanceof TransportApiError) {
+    if (e.code === 'NETWORK') {
+      return new Error('连不上服务器（设备离线了？），识别与导出都要靠它');
+    }
+    return new Error(e.message);
+  }
+  return e instanceof Error ? e : new Error(String(e));
+}
 
 async function errorMessage(res: Response): Promise<string> {
   try {
@@ -33,11 +60,10 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
  * offline looks like, and the honest response to that is to say nothing about size.
  */
 export async function fetchMaxUpload(): Promise<number | null> {
+  // 探针语义不变：任何失败（非 2xx、断网、坏 JSON）都安静地回 null，由界面决定不提大小。
   try {
-    const res = await fetch('/api/health');
-    if (!res.ok) return null;
-    const body = (await res.json()) as { maxUpload?: unknown };
-    return typeof body.maxUpload === 'number' ? body.maxUpload : null;
+    const body = await httpClient.request<{ maxUpload?: unknown }>('/api/health');
+    return typeof body?.maxUpload === 'number' ? body.maxUpload : null;
   } catch {
     return null;
   }
@@ -49,9 +75,17 @@ export async function analyze(file: File): Promise<Analysis> {
   // Screenshots usually carry no capture date, so the file's own timestamp is sent
   // along as the fallback.
   if (file.lastModified > 0) form.append('lastModified', String(file.lastModified));
-  const res = await send('/api/analyze', { method: 'POST', body: form });
-  if (!res.ok) throw new Error(await errorMessage(res));
-  return (await res.json()) as Analysis;
+  try {
+    return await httpClient.request<Analysis>('/api/analyze', {
+      method: 'POST',
+      body: form,
+      // 旧 send() 没有客户端超时；服务端 Read/WriteTimeout 已放到 5/10 分钟并限制 35MB，
+      // 这里不额外套默认 30s，避免大图/慢盘在本地实例上被前端误杀。
+      timeoutMs: 0
+    });
+  } catch (e) {
+    throw toLocalError(e);
+  }
 }
 
 export function sliceUrl(
