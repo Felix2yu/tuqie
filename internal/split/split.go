@@ -50,7 +50,7 @@ func Slice(src *image.RGBA, ax axis.Axis, from, to int) (*image.RGBA, error) {
 	lo := clamp(from, 0, length)
 	hi := clamp(to, lo, length)
 	if hi-lo < 1 {
-		return nil, fmt.Errorf("empty slice %d..%d", from, to)
+		return nil, fmt.Errorf("裁剪范围为空（%d..%d）", from, to)
 	}
 	if ax == axis.X {
 		out := image.NewRGBA(image.Rect(0, 0, hi-lo, h))
@@ -117,7 +117,7 @@ func Encode(w io.Writer, img image.Image, format string, quality int, taken exif
 	case FormatJXL:
 		return jxlSlice(w, img, encoderQuality(FormatJXL, quality), taken)
 	default:
-		return fmt.Errorf("unsupported format %q", format)
+		return fmt.Errorf("不支持的输出格式：%q", format)
 	}
 }
 

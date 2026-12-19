@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"image"
 	"image/draw"
@@ -168,7 +167,7 @@ func (s *Store) Put(r io.Reader, filename string, modified time.Time) (*Picture,
 	id := newID()
 	ext := strings.ToLower(filepath.Ext(sanitize(filename)))
 	if _, ok := extMime[ext]; !ok {
-		return nil, errors.New("unsupported file type, please upload a PNG, JPEG, GIF, HEIC, AVIF or JXL")
+		return nil, invalidf("unsupported file type, please upload a PNG, JPEG, GIF, HEIC, AVIF or JXL")
 	}
 	path := filepath.Join(s.dir, id+ext)
 
@@ -192,7 +191,7 @@ func (s *Store) Put(r io.Reader, filename string, modified time.Time) (*Picture,
 	}
 	if n == 0 {
 		os.Remove(path)
-		return nil, errors.New("empty upload")
+		return nil, invalidf("empty upload")
 	}
 
 	cfg, format, err := readConfig(path)
@@ -203,7 +202,7 @@ func (s *Store) Put(r io.Reader, filename string, modified time.Time) (*Picture,
 	pix := int64(cfg.Width) * int64(cfg.Height)
 	if pix > maxPixels {
 		os.Remove(path)
-		return nil, fmt.Errorf("image too large: %dx%d is %.0f MP, limit is %.0f MP", cfg.Width, cfg.Height, float64(pix)/1e6, float64(maxPixels)/1e6)
+		return nil, invalidf("image too large: %dx%d is %.0f MP, limit is %.0f MP", cfg.Width, cfg.Height, float64(pix)/1e6, float64(maxPixels)/1e6)
 	}
 	meta := metaFor(format, path, head)
 	// A container that rotates the picture itself says so in its header, and
@@ -300,10 +299,10 @@ func readConfig(path string) (image.Config, string, error) {
 	defer f.Close()
 	cfg, format, err := image.DecodeConfig(f)
 	if err != nil {
-		return image.Config{}, "", fmt.Errorf("not a readable image: %w", err)
+		return image.Config{}, "", invalidf("not a readable image")
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return image.Config{}, "", errors.New("image has no dimensions")
+		return image.Config{}, "", invalidf("image has no dimensions")
 	}
 	return cfg, format, nil
 }

@@ -136,12 +136,18 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 
 	p, err := s.store.Put(file, header.Filename, uploadTime(r))
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		if store.IsInvalidInput(err) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		log.Printf("put upload: %v", err)
+		writeErr(w, http.StatusInternalServerError, "服务器内部错误，请稍后重试")
 		return
 	}
 	img, err := p.Image()
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		log.Printf("decode uploaded image: %v", err)
+		writeErr(w, http.StatusBadRequest, "图片无法解码（decode failed），请确认文件未损坏")
 		return
 	}
 
