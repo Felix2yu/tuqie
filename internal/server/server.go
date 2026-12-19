@@ -68,11 +68,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/preview", s.handlePreview)
 	mux.HandleFunc("GET /api/slice", s.handleSlice)
 	mux.HandleFunc("POST /api/export", s.handleExport)
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+	health := func(w http.ResponseWriter, r *http.Request) {
 		// maxUpload is here because the drop zone would otherwise have to remember
 		// a number the operator picks per instance. Zero is the ceiling being off.
 		writeJSON(w, map[string]any{"ok": true, "maxUpload": s.maxUpload})
-	})
+	}
+	// /healthz is the fleet-wide liveness entry (.github/docs/api-contract.md);
+	// /api/health stays as an alias.
+	mux.HandleFunc("GET /healthz", health)
+	mux.HandleFunc("GET /api/health", health)
 	mux.Handle("/", static(s.web))
 
 	var h http.Handler = mux
@@ -284,7 +288,8 @@ func (s *Server) handleSlice(w http.ResponseWriter, r *http.Request) {
 
 	img, err := p.Image()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("image: %v", err)
+		writeErr(w, http.StatusInternalServerError, "服务器内部错误，请稍后重试")
 		return
 	}
 	crop, err := split.Slice(img, ax, from, to)
@@ -294,7 +299,8 @@ func (s *Server) handleSlice(w http.ResponseWriter, r *http.Request) {
 	}
 	var buf bytes.Buffer
 	if err := split.Encode(&buf, crop, format, quality, p.Taken); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("encode: %v", err)
+		writeErr(w, http.StatusInternalServerError, "服务器内部错误，请稍后重试")
 		return
 	}
 	ext := split.Ext(format)
@@ -363,7 +369,8 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 	img, err := p.Image()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("image: %v", err)
+		writeErr(w, http.StatusInternalServerError, "服务器内部错误，请稍后重试")
 		return
 	}
 	ax := axis.Parse(req.Axis)

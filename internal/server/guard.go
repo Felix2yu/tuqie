@@ -18,14 +18,14 @@ import (
 // checked: this is one shared secret for whoever runs the instance, not an
 // account system.
 //
-// /api/health is the one exception. The container's own health check has no way
+// /healthz and /api/health are the only exceptions. The container's own health check has no way
 // to carry a password, and what it answers — that a process is up, and what upload
 // ceiling it posted — says nothing about whatever is on the disk behind it. The
 // page needs that second half even when it has no password to give, which is how
 // the size it quotes stays the one this instance actually enforces.
 func requirePassword(want string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/health" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/api/health" {
 			next.ServeHTTP(w, r)
 			return
 		}
