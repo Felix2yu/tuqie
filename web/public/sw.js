@@ -21,6 +21,16 @@ const SHELL_FILES = [
 // The probe below must reach the network rather than the copy this worker keeps.
 const REVISION_QUERY = 'sw-revision';
 
+// 弱网或服务挂起时不能让导航一直空等：超时后回落到已缓存的壳，
+// 页面再按自己的错误态提示用户，而不是长时间白屏。
+const NET_TIMEOUT_MS = 8000;
+
+function fetchWithTimeout(input, init = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), NET_TIMEOUT_MS);
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -41,7 +51,7 @@ async function precache(cache) {
   await Promise.all(
     SHELL_FILES.map(async (path) => {
       try {
-        const res = await fetch(path, { cache: 'no-store' });
+        const res = await fetchWithTimeout(path, { cache: 'no-store' });
         // A 401 from an instance that asks for a password, or a 404, must not be
         // mistaken for the shell and served in its place.
         if (res.ok) await cache.put(path, res);
@@ -69,7 +79,7 @@ self.addEventListener('activate', (event) => {
 async function syncFromServer() {
   let html;
   try {
-    const res = await fetch(`/?${REVISION_QUERY}=1`, { cache: 'no-store' });
+    const res = await fetchWithTimeout(`/?${REVISION_QUERY}=1`, { cache: 'no-store' });
     if (!res.ok) return;
     html = await res.text();
   } catch {
@@ -107,7 +117,7 @@ async function syncBuildFiles(html) {
     ...named.map(async (path) => {
       if (await cache.match(path)) return;
       try {
-        const res = await fetch(path, { cache: 'no-store' });
+        const res = await fetchWithTimeout(path, { cache: 'no-store' });
         if (res.ok) await cache.put(path, res);
       } catch {
         /* no network to fetch it with: what this device has is what it has */
@@ -172,7 +182,7 @@ self.addEventListener('fetch', (event) => {
 async function loadShell(req, event) {
   let res;
   try {
-    res = await fetch(req);
+    res = await fetchWithTimeout(req);
   } catch {
     res = null;
   }
@@ -194,7 +204,7 @@ async function loadShell(req, event) {
 }
 
 async function fetchAndStore(req, event) {
-  const res = await fetch(req);
+  const res = await fetchWithTimeout(req);
   if (res.ok) {
     const copy = res.clone();
     // Handed to waitUntil: the worker is free to stop the moment the response has
