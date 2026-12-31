@@ -46,28 +46,60 @@ var avifSlots = make(chan struct{}, 1)
 // client, so they are clamped rather than trusted.
 func Slice(src *image.RGBA, ax axis.Axis, from, to int) (*image.RGBA, error) {
 	w, h := src.Rect.Dx(), src.Rect.Dy()
-	length := ax.Length(w, h)
-	lo := clamp(from, 0, length)
-	hi := clamp(to, lo, length)
-	if hi-lo < 1 {
-		return nil, fmt.Errorf("裁剪范围为空（%d..%d）", from, to)
+	lo, hi, err := bandRange(ax, w, h, from, to)
+	if err != nil {
+		return nil, err
 	}
 	if ax == axis.X {
-		out := image.NewRGBA(image.Rect(0, 0, hi-lo, h))
+		return SliceInto(make([]byte, (hi-lo)*h*4), src, ax, from, to)
+	}
+	return SliceInto(make([]byte, w*(hi-lo)*4), src, ax, from, to)
+}
+
+// SliceInto is Slice with a caller-owned scratch buffer: the band is copied to
+// the front of scratch and the returned image has a tight stride, so a batch
+// export can reuse one allocation across all bands.
+func SliceInto(scratch []byte, src *image.RGBA, ax axis.Axis, from, to int) (*image.RGBA, error) {
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	lo, hi, err := bandRange(ax, w, h, from, to)
+	if err != nil {
+		return nil, err
+	}
+	if ax == axis.X {
+		bw := hi - lo
+		if need := bw * h * 4; len(scratch) < need {
+			return nil, fmt.Errorf("条带缓冲不足（需要 %d 字节，有 %d）", need, len(scratch))
+		}
+		out := &image.RGBA{Pix: scratch[:bw*h*4], Stride: bw * 4, Rect: image.Rect(0, 0, bw, h)}
 		for y := 0; y < h; y++ {
 			s := y*src.Stride + lo*4
 			d := y * out.Stride
-			copy(out.Pix[d:d+(hi-lo)*4], src.Pix[s:s+(hi-lo)*4])
+			copy(out.Pix[d:d+bw*4], src.Pix[s:s+bw*4])
 		}
 		return out, nil
 	}
-	out := image.NewRGBA(image.Rect(0, 0, w, hi-lo))
-	for y := 0; y < hi-lo; y++ {
+	bh := hi - lo
+	if need := w * bh * 4; len(scratch) < need {
+		return nil, fmt.Errorf("条带缓冲不足（需要 %d 字节，有 %d）", need, len(scratch))
+	}
+	out := &image.RGBA{Pix: scratch[:w*bh*4], Stride: w * 4, Rect: image.Rect(0, 0, w, bh)}
+	for y := 0; y < bh; y++ {
 		s := (y + lo) * src.Stride
 		d := y * out.Stride
 		copy(out.Pix[d:d+w*4], src.Pix[s:s+w*4])
 	}
 	return out, nil
+}
+
+// bandRange clamps the requested band to the image and returns its axis range.
+func bandRange(ax axis.Axis, w, h, from, to int) (int, int, error) {
+	length := ax.Length(w, h)
+	lo := clamp(from, 0, length)
+	hi := clamp(to, lo, length)
+	if hi-lo < 1 {
+		return 0, 0, fmt.Errorf("裁剪范围为空（%d..%d）", from, to)
+	}
+	return lo, hi, nil
 }
 
 // Encode writes img in the requested format. taken is the capture date of the
@@ -77,22 +109,33 @@ func Slice(src *image.RGBA, ax axis.Axis, from, to int) (*image.RGBA, error) {
 func Encode(w io.Writer, img image.Image, format string, quality int, taken exif.Date) error {
 	switch format {
 	case FormatJPEG:
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: lossy(quality)}); err != nil {
+		// APP1 goes right after the SOI marker, so the JPEG stream can be
+		// encoded straight to the destination with the segment inserted on the fly.
+		app1 := taken.App1()
+		opts := &jpeg.Options{Quality: lossy(quality)}
+		if len(app1) == 0 {
+			return jpeg.Encode(w, img, opts)
+		}
+		iw := newInsertWriter(w, 2, app1)
+		if err := jpeg.Encode(iw, img, opts); err != nil {
 			return err
 		}
-		_, err := w.Write(exif.InjectJPEG(buf.Bytes(), taken.App1()))
-		return err
+		return iw.finish()
 	case FormatPNG:
-		// eXIf has to sit between IHDR and IDAT, so the encoder runs into a buffer
-		// first; a band is a slice of the source, not the whole image.
-		var buf bytes.Buffer
+		// eXIf has to sit between IHDR and IDAT. Our own encoder always writes the
+		// 8-byte signature followed by a 25-byte IHDR, so the chunk can be inserted
+		// at that fixed offset while encoding straight to w.
+		const pngIHDRInsertAt = 8 + 12 + 13
+		chunk := taken.PngChunk()
 		enc := &png.Encoder{CompressionLevel: png.BestCompression}
-		if err := enc.Encode(&buf, img); err != nil {
+		if len(chunk) == 0 {
+			return enc.Encode(w, img)
+		}
+		iw := newInsertWriter(w, pngIHDRInsertAt, chunk)
+		if err := enc.Encode(iw, img); err != nil {
 			return err
 		}
-		_, err := w.Write(exif.InjectPNG(buf.Bytes(), taken.PngChunk()))
-		return err
+		return iw.finish()
 	case FormatHEIC:
 		// Of the three container encoders only this one takes metadata, so a HEIC
 		// slice carries the date the way a JPEG one does.
@@ -199,4 +242,65 @@ func clamp(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// insertWriter passes bytes through to w, inserting insert right after the
+// first at bytes of the stream. It holds no more than the insertion itself.
+type insertWriter struct {
+	w        io.Writer
+	at       int
+	insert   []byte
+	passed   int
+	inserted bool
+}
+
+func newInsertWriter(w io.Writer, at int, insert []byte) *insertWriter {
+	return &insertWriter{w: w, at: at, insert: insert}
+}
+
+func (iw *insertWriter) Write(p []byte) (int, error) {
+	total := 0
+	for len(p) > 0 {
+		if !iw.inserted && iw.passed >= iw.at {
+			if err := iw.emit(); err != nil {
+				return total, err
+			}
+			continue
+		}
+		chunk := p
+		if !iw.inserted {
+			if remain := iw.at - iw.passed; remain < len(chunk) {
+				chunk = p[:remain]
+			}
+		}
+		n, err := iw.w.Write(chunk)
+		total += n
+		iw.passed += n
+		p = p[n:]
+		if err != nil {
+			return total, err
+		}
+		if n != len(chunk) {
+			return total, io.ErrShortWrite
+		}
+	}
+	return total, nil
+}
+
+func (iw *insertWriter) emit() error {
+	iw.inserted = true
+	if len(iw.insert) == 0 {
+		return nil
+	}
+	_, err := iw.w.Write(iw.insert)
+	return err
+}
+
+// finish flushes an insertion that never happened because the stream was
+// shorter than at.
+func (iw *insertWriter) finish() error {
+	if iw.inserted {
+		return nil
+	}
+	return iw.emit()
 }

@@ -3,7 +3,6 @@ package server
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -303,17 +302,56 @@ func (s *Server) handleSlice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var buf bytes.Buffer
-	if err := split.Encode(&buf, crop, format, quality, p.Taken); err != nil {
+	out := &pieceWriter{w: w, ext: split.Ext(format), index: index}
+	if err := split.Encode(out, crop, format, quality, p.Taken); err != nil {
 		log.Printf("encode: %v", err)
-		writeErr(w, http.StatusInternalServerError, "服务器内部错误，请稍后重试")
+		if !out.wrote {
+			writeErr(w, http.StatusInternalServerError, "服务器内部错误，请稍后重试")
+		}
 		return
 	}
-	ext := split.Ext(format)
-	w.Header().Set("Content-Type", mimeFor(ext))
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="piece-%02d.%s"`, index+1, ext))
-	w.Header().Set("Cache-Control", "private, max-age=600")
-	w.Write(buf.Bytes())
+}
+
+// pieceWriter delays response headers until the first encoded byte arrives, so
+// an encode that fails before writing anything can still return a JSON error.
+type pieceWriter struct {
+	w     http.ResponseWriter
+	ext   string
+	index int
+	wrote bool
+}
+
+func (pw *pieceWriter) Write(p []byte) (int, error) {
+	if !pw.wrote {
+		h := pw.w.Header()
+		h.Set("Content-Type", mimeFor(pw.ext))
+		h.Set("Content-Disposition", fmt.Sprintf(`inline; filename="piece-%02d.%s"`, pw.index+1, pw.ext))
+		h.Set("Cache-Control", "private, max-age=600")
+		pw.wrote = true
+	}
+	return pw.w.Write(p)
+}
+
+// zipEntryWriter creates the zip entry lazily on first write, so a band whose
+// encode fails before emitting bytes leaves no empty entry behind.
+type zipEntryWriter struct {
+	zw *zip.Writer
+	fh *zip.FileHeader
+	w  io.Writer
+	n  int64
+}
+
+func (z *zipEntryWriter) Write(p []byte) (int, error) {
+	if z.w == nil {
+		fw, err := z.zw.CreateHeader(z.fh)
+		if err != nil {
+			return 0, err
+		}
+		z.w = fw
+	}
+	n, err := z.w.Write(p)
+	z.n += int64(n)
+	return n, err
 }
 
 type exportReq struct {
@@ -416,16 +454,26 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-slices.zip"`, base))
 
+	// 所有条带共用一块裁剪缓冲：按最大条带尺寸分配一次，避免逐条重复分配。
+	var bandBytes int
+	for _, b := range kept {
+		var n int
+		if ax == axis.X {
+			n = (b[1] - b[0]) * p.Height * 4
+		} else {
+			n = p.Width * (b[1] - b[0]) * 4
+		}
+		if n > bandBytes {
+			bandBytes = n
+		}
+	}
+	scratch := make([]byte, bandBytes)
+
 	zw := zip.NewWriter(w)
 	var written int
 	for i, b := range kept {
-		crop, err := split.Slice(img, ax, b[0], b[1])
+		crop, err := split.SliceInto(scratch, img, ax, b[0], b[1])
 		if err != nil {
-			log.Printf("export: skip band %d: %v", i, err)
-			continue
-		}
-		var buf bytes.Buffer
-		if err := split.Encode(&buf, crop, format, quality, p.Taken); err != nil {
 			log.Printf("export: skip band %d: %v", i, err)
 			continue
 		}
@@ -439,14 +487,14 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		if when, ok := entryTime(p.Taken); ok {
 			fh.Modified = when
 		}
-		fw, err := zw.CreateHeader(fh)
-		if err != nil {
-			log.Printf("export: %v", err)
-			return
-		}
-		if _, err := fw.Write(buf.Bytes()); err != nil {
-			log.Printf("export: write: %v", err)
-			return
+		ew := &zipEntryWriter{zw: zw, fh: fh}
+		if err := split.Encode(ew, crop, format, quality, p.Taken); err != nil {
+			log.Printf("export: skip band %d: %v", i, err)
+			if ew.n > 0 {
+				// 条目已经写入部分字节，zip 流无法回滚。
+				return
+			}
+			continue
 		}
 		written++
 	}

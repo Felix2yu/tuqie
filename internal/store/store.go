@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +27,11 @@ import (
 )
 
 // maxPixels rejects absurdly large uploads before they exhaust memory.
-const maxPixels = 120_000_000
+const maxPixels = 40_000_000
+
+// pixelBudget 是所有常驻解码图（RGBA，宽×高×4 字节）的总预算；超过时 sweep
+// 按最近使用时间淘汰最久未用的解码缓冲，避免多张大图同时驻留把进程撑爆。
+const pixelBudget = 256 << 20
 
 // headBytes is how much of an upload is kept around for metadata probing. EXIF
 // precedes the pixel data, and this covers files carrying a large thumbnail.
@@ -259,7 +264,7 @@ func (s *Store) Get(id string) (*Picture, bool) {
 }
 
 func (s *Store) reap() {
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for {
 		select {
@@ -288,7 +293,49 @@ func (s *Store) sweep(now time.Time) {
 			p.Release()
 		}
 	}
+	s.enforcePixelBudgetLocked()
 	s.mu.Unlock()
+}
+
+// enforcePixelBudgetLocked 在持有 s.mu 时执行：统计全部常驻解码缓冲的字节数，
+// 超过 pixelBudget 就按最近使用时间从旧到新逐个释放，直到回到预算内。
+func (s *Store) enforcePixelBudgetLocked() {
+	type liveEntry struct {
+		p    *Picture
+		size int64
+		used time.Time
+	}
+	live := make([]liveEntry, 0, len(s.items))
+	var total int64
+	for _, p := range s.items {
+		if size, used, ok := p.decodedStats(); ok {
+			live = append(live, liveEntry{p: p, size: size, used: used})
+			total += size
+		}
+	}
+	if total <= pixelBudget {
+		return
+	}
+	sort.Slice(live, func(i, j int) bool { return live[i].used.Before(live[j].used) })
+	for _, e := range live {
+		if total <= pixelBudget {
+			break
+		}
+		e.p.Release()
+		total -= e.size
+		log.Printf("store: pixel budget exceeded, released %s", e.p.ID)
+	}
+}
+
+// decodedStats reports the resident RGBA buffer size and last-use time.
+func (p *Picture) decodedStats() (int64, time.Time, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.rgba == nil {
+		return 0, time.Time{}, false
+	}
+	size := int64(p.rgba.Rect.Dx()) * int64(p.rgba.Rect.Dy()) * 4
+	return size, p.used, true
 }
 
 func readConfig(path string) (image.Config, string, error) {

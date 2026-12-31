@@ -408,7 +408,9 @@ func (d Date) TIFF() []byte {
 
 	// Values of four bytes or fewer go inline in the entry, the way camera firmware
 	// writes them; some readers assume that.
-	all := append(append([]field{}, ifd0...), exif...)
+	all := make([]field, 0, len(ifd0)+len(exif))
+	all = append(all, ifd0...)
+	all = append(all, exif...)
 	offs := make([]int, len(all))
 	sizes := make([]int, len(all))
 	for i, f := range all {
@@ -421,17 +423,19 @@ func (d Date) TIFF() []byte {
 	}
 	idx := 0
 
-	var buf []byte
+	buf := make([]byte, 0, dataOff)
 	put := func(b ...byte) { buf = append(buf, b...) }
 	putU16 := func(v uint16) { put(byte(v), byte(v>>8)) }
 	putU32 := func(v int) { put(byte(v), byte(v>>8), byte(v>>16), byte(v>>24)) }
+	var zeros [4]byte
 	writeASCII := func(tag uint16) {
 		defer func() { idx++ }()
 		putU16(tag)
 		putU16(typeASCII)
 		putU32(sizes[idx])
 		if offs[idx] < 0 {
-			put(append([]byte(all[idx].text), make([]byte, 4-sizes[idx]+1)...)...)
+			buf = append(buf, all[idx].text...)
+			buf = append(buf, zeros[:4-sizes[idx]+1]...)
 			return
 		}
 		putU32(offs[idx])
@@ -458,7 +462,8 @@ func (d Date) TIFF() []byte {
 
 	for i, f := range all {
 		if offs[i] >= 0 {
-			put(append([]byte(f.text), 0)...)
+			buf = append(buf, f.text...)
+			buf = append(buf, 0)
 		}
 	}
 	return buf
