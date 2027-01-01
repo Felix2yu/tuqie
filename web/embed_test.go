@@ -11,8 +11,8 @@ import (
 )
 
 // The stylesheet is named after its own contents, so the page is where its current
-// name is written down.
-var cssAsset = regexp.MustCompile(`/assets/[^"']+\.css`)
+// name is written down. SvelteKit 把产物放在 _app/immutable/assets/ 下。
+var cssAsset = regexp.MustCompile(`/_app/immutable/assets/[^"']+\.css`)
 
 func TestDistServesTheBuiltFrontend(t *testing.T) {
 	dist, err := Dist()
@@ -34,14 +34,14 @@ func TestDistServesTheBuiltFrontend(t *testing.T) {
 
 	// The rest of the build has to be embedded too; the server hands these out
 	// straight from this FS, so a missing assets dir would only show up in a browser.
-	entries, err := fs.ReadDir(dist, "assets")
+	entries, err := fs.ReadDir(dist, "_app/immutable/assets")
 	if err != nil {
-		t.Fatalf("assets: %v", err)
+		t.Fatalf("_app/immutable/assets: %v", err)
 	}
 	if len(entries) == 0 {
 		t.Fatal("no embedded assets")
 	}
-	name := "assets/" + entries[0].Name()
+	name := "_app/immutable/assets/" + entries[0].Name()
 	f2, err := dist.Open(name)
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
@@ -149,7 +149,9 @@ func TestThemeTravelsWithTheShell(t *testing.T) {
 	// the choice has to be read and applied in the page itself — otherwise a
 	// light-theme visitor is shown a dark page and then watches it flip.
 	booted := strings.Index(html, "tuqie-theme")
-	bundle := strings.Index(html, `type="module"`)
+	// SvelteKit 3 的引导是普通 <script> + 动态 import()，不再出现 type="module"；
+	// 模块预加载链接与运行时引导都以这个前缀开头，它就是「bundle 已挂上」的标记。
+	bundle := strings.Index(html, "/_app/immutable/entry/")
 	if booted < 0 {
 		t.Fatal("index.html decides no theme of its own, so the theme arrives a repaint late")
 	}
