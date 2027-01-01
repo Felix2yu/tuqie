@@ -7,7 +7,7 @@
 
 图切（tuqie）把拼成长图的截图拆回独立照片：自动识别分割线、手动增删与拖动、
 导出 ZIP 或逐张保存。Go 1.27 单二进制（标准库 `net/http`，无数据库、无外部服务），
-前端 React 19 + Vite + Tailwind v4，产物 `//go:embed all:dist` 内嵌。
+前端 Svelte 5（SvelteKit 3 + adapter-static）+ Tailwind v4，产物 `//go:embed all:dist` 内嵌。
 
 ## 目录
 
@@ -15,7 +15,7 @@
 - `internal/server/`：HTTP 层、口令守卫与上传限流（`writeJSON` / `writeErr`）
 - `internal/detect/`：分割线识别；`internal/split/`：切图与编码；`internal/axis/`：方向判定
 - `internal/store/`：临时文件与过期清理；`internal/exif/`：拍摄时间读取
-- `web/`：React 前端工程；`scripts/build.sh`：唯一构建实现
+- `web/`：Svelte 前端工程；`scripts/build.sh`：唯一构建实现
 
 ## 命令
 

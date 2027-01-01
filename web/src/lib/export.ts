@@ -1,7 +1,7 @@
-import { fetchSlice, fetchZip } from '../api';
+import { fetchSlice, fetchZip } from './api';
 import type { Band, Naming } from './cuts';
 import { extFor, mimeFor, namePad, pieceName } from './cuts';
-import type { Axis, Format } from '../types';
+import type { Axis, Format } from './types';
 
 export type Piece = { name: string; type: string; blob: Blob; band: Band };
 

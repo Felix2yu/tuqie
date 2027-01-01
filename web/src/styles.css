@@ -96,6 +96,18 @@ body,
   height: 100%;
 }
 
+/* 上传中的往返进度条。写在这里而不是组件 <style> 里：类名由 Tailwind 的
+   animate-[slide_…] 任意值生成，引用的是全局键名，组件内键帧会被 Svelte
+   改名成 xxx-svelte-hash 而对不上。 */
+@keyframes slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
 body {
   margin: 0;
   background: var(--p-canvas);

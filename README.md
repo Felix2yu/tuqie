@@ -262,7 +262,7 @@ internal/preview 工作图的盒式滤波缩放
 internal/split   按轴裁切与编码
 internal/store   上传文件、容器画幅与方向、解码缓存（TTL 回收）
 internal/server  HTTP 接口
-web/             React + Vite + Tailwind 前端，构建产物被 Go 内嵌
+web/             Svelte 5（SvelteKit）+ Tailwind 前端，构建产物被 Go 内嵌
 tools/gensample  生成合成长图，用于手动测试（`-axis x` 出横排）
 Dockerfile       装配式运行镜像（COPY CI 编好的 bin/tuqie）
 .github/workflows  CI，转调 Felix2yu/.github 的统一 reusable workflow（test / image / release）

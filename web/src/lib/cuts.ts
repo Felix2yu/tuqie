@@ -1,4 +1,4 @@
-import type { Axis, Candidate, Format } from '../types';
+import type { Axis, Candidate, Format } from './types';
 
 // A piece thinner than this is almost certainly a stray line, not a photo.
 export const MIN_PIECE_PX = 30;

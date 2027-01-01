@@ -1,5 +1,5 @@
-import type { Naming } from './lib/cuts';
-import { sanitizePrefix } from './lib/cuts';
+import type { Naming } from './cuts';
+import { sanitizePrefix } from './cuts';
 import type { Analysis, Axis, Format } from './types';
 import { ApiError as TransportApiError, createHttpClient } from './http-client';
 
